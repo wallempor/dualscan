@@ -1,0 +1,8 @@
+build/
+DerivedData/
+Payload/
+dist/
+*.ipa
+DualScan.xcodeproj/
+Scripts/__pycache__/
+.DS_Store
