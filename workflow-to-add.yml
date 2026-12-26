@@ -1,0 +1,92 @@
+name: Build Unsigned IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]')
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install build tools
+        run: |
+          brew install xcodegen
+          python3 -m pip install --quiet pillow
+
+      - name: Generate app icon and Xcode project
+        run: |
+          python3 Scripts/make_icon.py
+          xcodegen generate
+
+      - name: Build unsigned app
+        id: xcodebuild
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project DualScan.xcodeproj \
+            -scheme DualScan \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee build.log
+
+      - name: Package unsigned IPA
+        if: success()
+        run: |
+          rm -rf Payload
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/DualScan.app Payload/
+          zip -r -y DualScan-unsigned.ipa Payload
+          ls -lh DualScan-unsigned.ipa
+
+      - name: Upload artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: DualScan-unsigned-ipa
+          path: DualScan-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Publish GitHub release
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v1.0-build-${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" DualScan-unsigned.ipa \
+            --title "双机扫描 测试版 build ${GITHUB_RUN_NUMBER}" \
+            --notes "未签名 IPA，用签名软件自签后安装。使用说明见 README。" \
+            --latest
+
+      - name: Record build failure
+        if: failure()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          {
+            echo "# Build failed at $(date -u)"
+            echo
+            echo '```'
+            tail -c 30000 build.log 2>/dev/null || true
+            echo
+            echo '```'
+          } > CI_BUILD_ERROR.md
+          git add CI_BUILD_ERROR.md
+          git commit -m "ci: record build failure [skip ci]" || true
+          git push
